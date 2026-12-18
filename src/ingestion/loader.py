@@ -1,13 +1,24 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from pathlib import Path
 
 from src.core.errors import IngestionError
 from src.core.models import Document, DocumentType
+from src.core.tokenizer import count_tokens
 from src.ingestion.image_processor import ImageProcessor
 from src.ingestion.ocr_processor import OCRProcessor
 from src.ingestion.pdf_processor import PDFProcessor
+
+
+def file_content_hash(path: str, length: int = 16) -> str:
+    """Deterministic document id: SHA-256 of the file bytes (stable across re-ingestion)."""
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()[:length]
 
 
 class DocumentLoader:
@@ -43,8 +54,7 @@ class DocumentLoader:
             async with self.semaphore:
                 return await self.load(p)
 
-        tasks = [_load_one(p) for p in paths]
-        return await asyncio.gather(*tasks, return_exceptions=False)
+        return list(await asyncio.gather(*[_load_one(p) for p in paths]))
 
     async def _load_pdf(self, path: str) -> Document:
         is_scanned = await self.ocr_processor.is_scanned_pdf(path)
@@ -60,23 +70,28 @@ class DocumentLoader:
 
         content_parts = []
         for page in pages:
-            content_parts.append(page["text"])
             page_images = [
                 d["description"]
                 for d in image_descriptions
                 if d["page_num"] == page["page_num"]
             ]
             if page_images:
-                content_parts.append("[Images on this page]:")
-                content_parts.extend(f"- {d}" for d in page_images)
+                # Make image descriptions retrievable: they become page text/blocks.
+                addition = "\n\n".join(f"[Image description] {d}" for d in page_images)
+                page["text"] = f"{page['text']}\n\n{addition}"
+                page.setdefault("blocks", []).append({
+                    "type": "text", "text": addition, "lines": addition.split("\n"),
+                    "bbox": (0, 0, 0, 0), "font_size": 0.0, "bold": False,
+                    "in_table": False, "image_description": True,
+                })
+                page["has_images"] = True
+            content_parts.append(page["text"])
 
         content = "\n".join(content_parts)
-
-        import tiktoken
-        encoder = tiktoken.get_encoding("cl100k_base")
-        total_tokens = len(encoder.encode(content))
+        total_tokens = count_tokens(content)
 
         return Document(
+            id=file_content_hash(path),
             filename=Path(path).name,
             doc_type=DocumentType.PDF,
             content=content,
@@ -90,17 +105,18 @@ class DocumentLoader:
         with open(path, encoding="utf-8") as f:
             content = f.read()
 
-        import tiktoken
-        encoder = tiktoken.get_encoding("cl100k_base")
-        total_tokens = len(encoder.encode(content))
+        total_tokens = count_tokens(content)
 
         ext = Path(path).suffix.lower()
         doc_type = DocumentType.MD if ext == ".md" else DocumentType.TXT
+        name = Path(path).name
 
         return Document(
-            filename=Path(path).name,
+            id=file_content_hash(path),
+            filename=name,
             doc_type=doc_type,
             content=content,
+            pages=[{"page_num": 1, "text": content, "source": name}],
             total_tokens=total_tokens,
             metadata={"path": path},
         )
@@ -110,11 +126,10 @@ class DocumentLoader:
         img = Image.open(path)
         desc = await self.image_processor.describe(img, Path(path).name)
 
-        import tiktoken
-        encoder = tiktoken.get_encoding("cl100k_base")
-        total_tokens = len(encoder.encode(desc))
+        total_tokens = count_tokens(desc)
 
         return Document(
+            id=file_content_hash(path),
             filename=Path(path).name,
             doc_type=DocumentType.IMAGE,
             content=desc,

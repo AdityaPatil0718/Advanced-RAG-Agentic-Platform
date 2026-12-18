@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import tiktoken
-
+from src.chunking.base import finalize_chunks
 from src.core.interfaces import Chunker
 from src.core.models import Chunk, Document
+from src.core.tokenizer import get_tokenizer
 
 
 class HierarchicalChunker(Chunker):
@@ -13,6 +13,7 @@ class HierarchicalChunker(Chunker):
     Metadata links children to their parent for context reconstruction.
     """
 
+    name = "hierarchical"
     PARENT_SIZE = 1024
     CHILD_SIZE = 256
     OVERLAP = 50
@@ -21,16 +22,16 @@ class HierarchicalChunker(Chunker):
         self.parent_size = parent_size
         self.child_size = child_size
         self.overlap = overlap
-        self.encoder = tiktoken.get_encoding("cl100k_base")
+        self.encoder = get_tokenizer()
 
     def count_tokens(self, text: str) -> int:
-        return len(self.encoder.encode(text))
+        return self.encoder.count(text)
 
     def chunk(self, document: Document) -> list[Chunk]:
-        from src.chunking.semantic import SemanticChunker
+        from src.chunking.paragraph import ParagraphChunker
 
-        parent_chunker = SemanticChunker(self.parent_size, self.overlap)
-        child_chunker = SemanticChunker(self.child_size, self.overlap)
+        parent_chunker = ParagraphChunker(self.parent_size, self.overlap)
+        child_chunker = ParagraphChunker(self.child_size, self.overlap)
 
         parent_chunks = parent_chunker.chunk(document)
 
@@ -50,9 +51,7 @@ class HierarchicalChunker(Chunker):
             parent.metadata["hierarchy_level"] = "parent"
             parent.metadata["child_count"] = len(children)
 
-        for i, c in enumerate(all_chunks):
-            c.chunk_index = i
-        return all_chunks
+        return finalize_chunks(all_chunks, document, self.name)
 
     def chunk_batch(self, documents: list[Document]) -> list[list[Chunk]]:
         return [self.chunk(doc) for doc in documents]

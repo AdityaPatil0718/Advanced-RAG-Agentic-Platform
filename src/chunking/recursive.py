@@ -1,23 +1,24 @@
 from __future__ import annotations
 
-import tiktoken
-
+from src.chunking.base import finalize_chunks
 from src.core.interfaces import Chunker
 from src.core.models import Chunk, Document
+from src.core.tokenizer import get_tokenizer
 
 
 class RecursiveChunker(Chunker):
     """Recursively splits text on natural boundaries: paragraphs → sentences → clauses."""
 
+    name = "recursive"
     SEPARATORS = ["\n\n", "\n", ". ", "? ", "! ", ", ", " ", ""]
 
     def __init__(self, chunk_size: int = 512, chunk_overlap: int = 50):
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
-        self.encoder = tiktoken.get_encoding("cl100k_base")
+        self.encoder = get_tokenizer()
 
     def count_tokens(self, text: str) -> int:
-        return len(self.encoder.encode(text))
+        return self.encoder.count(text)
 
     def chunk(self, document: Document) -> list[Chunk]:
         all_chunks: list[Chunk] = []
@@ -32,12 +33,7 @@ class RecursiveChunker(Chunker):
                 document.content, document.id, 0, document.filename
             )
 
-        for i, c in enumerate(all_chunks):
-            c.chunk_index = i
-        return all_chunks
-
-    def chunk_batch(self, documents: list[Document]) -> list[list[Chunk]]:
-        return [self.chunk(doc) for doc in documents]
+        return finalize_chunks(all_chunks, document, self.name)
 
     def _recursive_split(
         self, text: str, doc_id: str, page_num: int, source: str

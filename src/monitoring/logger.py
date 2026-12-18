@@ -41,7 +41,16 @@ class StructuredLogger:
         self._log(logging.ERROR, msg, **extra)
 
 
-logger = StructuredLogger()
+def _configured_level() -> str:
+    try:
+        from src.config.settings import settings
+
+        return settings.LOG_LEVEL
+    except Exception:  # settings import must never break logging
+        return "INFO"
+
+
+logger = StructuredLogger(level=_configured_level())
 
 
 class Timer:

@@ -4,7 +4,7 @@ import io
 from pathlib import Path
 from typing import Any
 
-import fitz
+import pymupdf
 from PIL import Image
 
 from src.config.settings import settings
@@ -25,7 +25,7 @@ class OCRProcessor:
     async def is_scanned_pdf(self, path: str) -> bool:
         """Check if PDF is scanned (image-only) by sampling pages."""
         try:
-            doc = fitz.open(path)
+            doc = pymupdf.open(path)
         except Exception as e:
             raise IngestionError(f"Failed to open PDF: {path}", details={"error": str(e)})
 
@@ -51,12 +51,13 @@ class OCRProcessor:
 
     async def ocr_pdf(self, path: str) -> list[dict[str, Any]]:
         try:
-            doc = fitz.open(path)
+            doc = pymupdf.open(path)
         except Exception as e:
             raise IngestionError(f"Failed to open PDF: {path}", details={"error": str(e)})
 
         pages = []
-        for page_num, page in enumerate(doc, 1):
+        for page_num in range(1, doc.page_count + 1):
+            page = doc[page_num - 1]
             text = await self.ocr_page(page, page_num)
             pages.append({
                 "page_num": page_num,

@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import asyncio
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 
-from src.core.models import Chunk, ChunkResult, Document
+from src.core.models import Chunk, ChunkResult, Document, RerankOutcome
 
 
 class DocumentLoader(ABC):
@@ -15,14 +16,23 @@ class DocumentLoader(ABC):
 
 
 class Chunker(ABC):
+    """Splits a Document into Chunks. ``achunk`` is the primary entry point."""
+
+    name: str = "chunker"
+
     @abstractmethod
     def chunk(self, document: Document) -> list[Chunk]: ...
 
-    @abstractmethod
-    def chunk_batch(self, documents: list[Document]) -> list[list[Chunk]]: ...
+    async def achunk(self, document: Document) -> list[Chunk]:
+        return await asyncio.to_thread(self.chunk, document)
+
+    def chunk_batch(self, documents: list[Document]) -> list[list[Chunk]]:
+        return [self.chunk(doc) for doc in documents]
 
 
 class Embedder(ABC):
+    model_name: str = ""
+
     @abstractmethod
     async def embed(self, text: str) -> list[float]: ...
 
@@ -33,6 +43,26 @@ class Embedder(ABC):
     async def embed_query(self, query: str) -> list[float]: ...
 
 
+class LLMClient(ABC):
+    """Text-generation backend (Gemini today). Everything that needs an LLM
+    depends on this interface so it can be mocked in tests."""
+
+    model_name: str = ""
+
+    @abstractmethod
+    async def generate(
+        self,
+        prompt: str,
+        *,
+        temperature: float | None = None,
+        json_mode: bool = False,
+        purpose: str = "generate",
+    ) -> str: ...
+
+    @abstractmethod
+    def stream(self, prompt: str, *, purpose: str = "stream") -> AsyncIterator[str]: ...
+
+
 class Retriever(ABC):
     @abstractmethod
     async def retrieve(
@@ -41,22 +71,20 @@ class Retriever(ABC):
 
 
 class Reranker(ABC):
+    name: str = "reranker"
+
     @abstractmethod
     async def rerank(
         self, query: str, chunks: list[ChunkResult], top_k: int = 5
-    ) -> list[ChunkResult]: ...
+    ) -> RerankOutcome: ...
 
 
 class Generator(ABC):
     @abstractmethod
-    async def generate(
-        self, query: str, context: list[ChunkResult]
-    ) -> str: ...
+    async def generate(self, prompt: str) -> str: ...
 
     @abstractmethod
-    async def generate_stream(
-        self, query: str, context: list[ChunkResult]
-    ) -> AsyncIterator[str]: ...
+    def generate_stream(self, prompt: str) -> AsyncIterator[str]: ...
 
 
 class TokenOptimizer(ABC):

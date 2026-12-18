@@ -6,6 +6,11 @@ import google.generativeai as genai
 from PIL import Image as PILImage
 
 from src.config.settings import settings
+from src.monitoring.logger import logger
+from src.monitoring.metrics_collector import metrics
+
+MIN_IMAGE_SIDE = 64  # skip icons / decorative bullets
+MAX_CONSECUTIVE_FAILURES = 3  # stop calling a vision model that is clearly unavailable
 
 
 class ImageProcessor:
@@ -20,7 +25,7 @@ class ImageProcessor:
 
     async def describe(self, image: PILImage.Image, context: str = "") -> str:
         img = image.copy()
-        img.thumbnail((1024, 1024), PILImage.LANCZOS)
+        img.thumbnail((1024, 1024), PILImage.Resampling.LANCZOS)
 
         prompt = (
             f"Describe this image from '{context}' concisely in 1-2 sentences, "
@@ -34,11 +39,31 @@ class ImageProcessor:
 
     async def process_batch(self, images: list[dict[str, Any]]) -> list[dict[str, Any]]:
         results = []
+        consecutive_failures = 0
         for img_info in images:
-            desc = await self.describe(
-                img_info["image"],
-                f"{img_info['source']} (page {img_info['page_num']})",
-            )
+            if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+                logger.warning(
+                    "Vision model keeps failing; skipping descriptions for the remaining images",
+                    model=settings.VISION_MODEL,
+                )
+                break
+            w, h = img_info["image"].size
+            if min(w, h) < MIN_IMAGE_SIDE:
+                continue
+            try:
+                desc = await self.describe(
+                    img_info["image"],
+                    f"{img_info['source']} (page {img_info['page_num']})",
+                )
+            except Exception as exc:  # one bad image must not abort the document
+                logger.warning(
+                    "Image description failed; skipping image",
+                    page=img_info["page_num"], error=str(exc)[:120],
+                )
+                metrics.record_error("ingestion.image", str(exc))
+                consecutive_failures += 1
+                continue
+            consecutive_failures = 0
             results.append({
                 "page_num": img_info["page_num"],
                 "source": img_info["source"],

@@ -1,65 +1,52 @@
 from __future__ import annotations
 
-import google.generativeai as genai
+import json
+import re
 
-from src.config.settings import settings
-from src.core.interfaces import Retriever
-from src.core.models import ChunkResult
+from src.core.errors import GenerationError
+from src.core.interfaces import LLMClient
+
+EXPAND_PROMPT = (
+    "Generate {n} alternative phrasings of the question below to improve document retrieval "
+    "(synonyms, different angle, more specific wording). Keep the original meaning.\n"
+    'Return ONLY a JSON array of {n} strings.\n\nQuestion: {question}'
+)
+
+
+def _parse_list(raw: str) -> list[str]:
+    raw = raw.strip()
+    raw = re.sub(r"^```(?:json)?|```$", "", raw, flags=re.M).strip()
+    try:
+        data = json.loads(raw)
+        if isinstance(data, dict):
+            data = next((v for v in data.values() if isinstance(v, list)), [])
+        return [str(x).strip() for x in data if str(x).strip()]
+    except json.JSONDecodeError:
+        lines = [re.sub(r"^\s*(?:\d+[.)]|[-*])\s*", "", ln).strip() for ln in raw.splitlines()]
+        return [ln for ln in lines if ln]
 
 
 class MultiQueryExpansion:
-    """Expands a user query into multiple sub-queries for better recall."""
+    """Generates alternative query formulations. The original query is always kept
+    (and always first) so answer generation can use it unchanged."""
 
-    def __init__(self, model_name: str | None = None):
-        self.model_name = model_name or settings.LLM_MODEL
-        self._model: genai.GenerativeModel | None = None
-
-    @property
-    def model(self) -> genai.GenerativeModel:
-        if self._model is None:
-            self._model = genai.GenerativeModel(self.model_name)
-        return self._model
+    def __init__(self, llm: LLMClient) -> None:
+        self.llm = llm
 
     async def expand(self, query: str, num_queries: int = 3) -> list[str]:
-        prompt = (
-            f"You are a helpful assistant that generates varied re-phrasings "
-            f"of a user's question to improve document retrieval. "
-            f"Generate {num_queries} distinct versions of the question below. "
-            f"Return one per line, numbered 1. 2. 3.\n\n"
-            f"Original: {query}"
+        raw = await self.llm.generate(
+            EXPAND_PROMPT.format(n=num_queries, question=query),
+            temperature=0.5, json_mode=True, purpose="multi_query",
         )
-        try:
-            resp = await self.model.generate_content_async(prompt)
-            text = resp.text.strip()
-            lines = [
-                line.split(". ", 1)[-1].strip()
-                for line in text.split("\n")
-                if line.strip() and line[0].isdigit()
-            ]
-            result = [query] + lines[:num_queries]
-            return list(set(result))  # deduplicate
-        except Exception:
-            return [query]
-
-    async def expand_and_retrieve(
-        self, query: str, retriever: Retriever, query_embedding: list[float],
-        top_k: int = 5, num_queries: int = 3,
-    ) -> list[ChunkResult]:
-        queries = await self.expand(query, num_queries)
-        all_results: dict[str, ChunkResult] = {}
-
-        for q in queries:
-            from src.embedding.gemini_embedder import GeminiEmbedder
-            embedder = GeminiEmbedder()
-            q_emb = await embedder.embed_query(q)
-            results = await retriever.retrieve(q_emb, top_k)
-
-            for r in results:
-                cid = r.chunk.id
-                if cid not in all_results or r.score > all_results[cid].score:
-                    all_results[cid] = r
-
-        sorted_results = sorted(
-            all_results.values(), key=lambda x: x.score, reverse=True
-        )
-        return sorted_results[:top_k]
+        variants = _parse_list(raw)
+        if not variants:
+            raise GenerationError("Multi-query expansion returned no usable variants")
+        out = [query]
+        seen = {query.casefold()}
+        for v in variants:
+            if v.casefold() not in seen:
+                seen.add(v.casefold())
+                out.append(v)
+            if len(out) == num_queries + 1:
+                break
+        return out

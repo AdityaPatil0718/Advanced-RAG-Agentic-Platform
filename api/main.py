@@ -7,7 +7,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from api.routes import admin, ingest, query
+from api.errors import install_error_handlers
+from api.routes import admin, config, documents, evaluation, ingest, query, sessions
 from src.app_state import get_pipeline
 from src.config.settings import settings
 
@@ -20,11 +21,8 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="RAG PDF System API",
-    description=(
-        "Production-grade RAG pipeline with Gemini, ChromaDB, "
-        "and advanced token optimisation"
-    ),
-    version="2.0.0",
+    description="Advanced RAG + agentic tools: Gemini, FAISS/ChromaDB, hybrid retrieval, memory.",
+    version="3.0.0",
     lifespan=lifespan,
 )
 
@@ -32,19 +30,16 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_headers=["Authorization", "X-API-Key", "Content-Type"],
 )
+install_error_handlers(app)
 
-app.include_router(ingest.router, prefix="/api/v1")
-app.include_router(query.router, prefix="/api/v1")
-app.include_router(admin.router, prefix="/api/v1")
+for r in (ingest.router, documents.router, query.router, sessions.router,
+          config.router, evaluation.router, admin.router):
+    app.include_router(r, prefix="/api/v1")
 
 
 @app.get("/")
 async def root():
-    return {
-        "service": "RAG PDF System",
-        "version": "2.0.0",
-        "docs": "/docs",
-    }
+    return {"service": "RAG PDF System", "version": "3.0.0", "docs": "/docs"}

@@ -31,3 +31,21 @@ build/
 
 # Logs
 *.log
+
+# Runtime data (indexes, caches, sessions, evaluation history)
+data/
+!.vscode/launch.json
+!.vscode/settings.json
+
+cache.sqlite
+app_config.json
+retrieval_history.json
+index.faiss
+manifest.json
+records.json
+vectors.npy
+memory.sqlite
+documents.json
+.getkeep
+
+docker

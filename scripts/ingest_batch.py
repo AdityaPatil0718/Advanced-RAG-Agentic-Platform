@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import os
 import sys
 from pathlib import Path
 
@@ -36,17 +35,17 @@ async def main():
     results = await pipeline.ingest_pdfs(paths)
 
     success = sum(1 for r in results if r.status == "success")
-    failed = sum(1 for r in results if r.status == "error")
+    failed = sum(1 for r in results if r.status not in ("success", "skipped"))
     logger.info(
-        f"Ingestion complete",
+        "Ingestion complete",
         total=len(results),
         success=success,
         failed=failed,
     )
 
     for r in results:
-        status_icon = "✅" if r.status == "success" else "❌"
-        print(f"  {status_icon} {r.filename}: {r.pages}p, {r.chunks} chunks, {r.total_tokens} tokens")
+        status_icon = "OK  " if r.status in ("success", "skipped") else "FAIL"
+        print(f"  {status_icon} {r.filename} [{r.status}]: {r.pages}p, {r.chunks} chunks, {r.message}")
 
 
 if __name__ == "__main__":

@@ -45,3 +45,39 @@ class RateLimitError(APIError):
 
 class AuthenticationError(APIError):
     """Authentication failure for external API."""
+
+
+class VectorStoreError(RAGError):
+    """Vector store failure (add/search/delete/update)."""
+
+
+class IndexCorruptionError(VectorStoreError):
+    """Persisted index/metadata missing, unreadable or out of sync."""
+
+
+class IndexConfigurationError(VectorStoreError):
+    """Index parameters invalid or incompatible with persisted data."""
+
+
+class CacheError(RAGError):
+    """Cache backend failure."""
+
+
+class SessionError(RAGError):
+    """Session / memory failure."""
+
+
+class SessionAccessError(SessionError):
+    """A user tried to access a session that belongs to someone else."""
+
+
+class ToolError(RAGError):
+    """Tool execution failure."""
+
+
+class ToolTimeoutError(ToolError):
+    """Tool exceeded its time budget."""
+
+
+class EvaluationError(RAGError):
+    """Evaluation could not be performed."""

@@ -1,54 +1,72 @@
 from __future__ import annotations
 
-import tiktoken
-
-from src.core.interfaces import TokenOptimizer
+from src.chunking.base import split_sentences
+from src.core.interfaces import TokenOptimizer as TokenOptimizerBase
 from src.core.models import ChunkResult
+from src.core.tokenizer import get_tokenizer
+
+HEADER_OVERHEAD = 16  # tokens reserved per chunk for "[n] source, Page x" framing
+MIN_USEFUL_TOKENS = 60
 
 
-class TokenOptimizer(TokenOptimizer):
-    """Manages token budget: packs most relevant chunks while respecting max_tokens."""
+class TokenOptimizer(TokenOptimizerBase):
+    """Token-budgeted context packing.
 
-    def __init__(self, max_tokens: int = 8000, safety_margin: float = 0.15):
+    Chunks are taken in rank order. A chunk that does not fit is truncated at a
+    sentence boundary when enough budget remains, otherwise skipped (smaller
+    later chunks may still fit). Inputs are never mutated and every packed
+    chunk keeps its source/page/citation fields.
+    """
+
+    def __init__(self, max_tokens: int = 8000, safety_margin: float = 0.15) -> None:
         self.max_tokens = max_tokens
         self.safety_margin = safety_margin
-        self.encoder = tiktoken.get_encoding("cl100k_base")
+        self.tok = get_tokenizer()
 
     def count_tokens(self, text: str) -> int:
-        return len(self.encoder.encode(text))
+        return self.tok.count(text)
 
     def optimize_context(
         self, chunks: list[ChunkResult], max_tokens: int | None = None
     ) -> tuple[list[ChunkResult], int]:
-        budget = max_tokens or self.max_tokens
-        budget = int(budget * (1 - self.safety_margin))
-
+        budget = int((max_tokens or self.max_tokens) * (1 - self.safety_margin))
         selected: list[ChunkResult] = []
-        total_tokens = 0
-
+        used = 0
         for cr in chunks:
-            tokens = self.count_tokens(cr.chunk.text)
-            if total_tokens + tokens <= budget:
+            tokens = self.count_tokens(cr.chunk.text) + HEADER_OVERHEAD
+            if used + tokens <= budget:
                 selected.append(cr)
-                total_tokens += tokens
-            else:
-                remaining = budget - total_tokens
-                if remaining > 50:
-                    truncated = self.encoder.decode(
-                        self.encoder.encode(cr.chunk.text)[:remaining]
-                    )
-                    cr.chunk.text = truncated
-                    cr.chunk.tokens = remaining
-                    selected.append(cr)
-                    total_tokens += remaining
-                break
+                used += tokens
+                continue
+            remaining = budget - used - HEADER_OVERHEAD
+            if remaining >= MIN_USEFUL_TOKENS:
+                trimmed = self._truncate(cr, remaining)
+                if trimmed is not None:
+                    selected.append(trimmed)
+                    used += trimmed.chunk.tokens + HEADER_OVERHEAD
+        return selected, used
 
-        return selected, total_tokens
+    def _truncate(self, cr: ChunkResult, limit: int) -> ChunkResult | None:
+        kept: list[str] = []
+        for sent in split_sentences(cr.chunk.text):
+            if self.count_tokens(" ".join(kept + [sent])) > limit:
+                break
+            kept.append(sent)
+        text = " ".join(kept)
+        if not text:  # a single huge sentence: cut by tokens
+            toks = self.tok.encode(cr.chunk.text)[:limit]
+            text = self.tok.decode(toks).strip()
+        if not text:
+            return None
+        out = cr.model_copy(deep=True)
+        out.chunk.text = text
+        out.chunk.tokens = self.count_tokens(text)
+        out.chunk.metadata["truncated"] = True
+        return out
 
     def estimate_cost(self, tokens: int, model: str = "gemini-1.5-flash") -> float:
         rates = {
-            "gemini-1.5-flash": {"input": 0.075 / 1_000_000, "output": 0.30 / 1_000_000},
-            "gemini-1.5-pro": {"input": 1.25 / 1_000_000, "output": 5.00 / 1_000_000},
+            "gemini-1.5-flash": {"input": 0.075 / 1_000_000},
+            "gemini-1.5-pro": {"input": 1.25 / 1_000_000},
         }
-        rate = rates.get(model, rates["gemini-1.5-flash"])
-        return tokens * rate["input"]
+        return tokens * rates.get(model, rates["gemini-1.5-flash"])["input"]

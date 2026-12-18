@@ -1,92 +1,101 @@
 from __future__ import annotations
 
+import json
+import sys
 from pathlib import Path
 
+import fitz
 import pytest
 
-from src.core.models import Chunk, Document, DocumentType
+sys.path.insert(0, str(Path(__file__).parent))
+
+from fakes import FakeEmbedder, FakeLLM  # noqa: E402
+
+from src.config.app_config import AppConfig  # noqa: E402
+from src.core.models import Chunk, Document  # noqa: E402
+from src.core.tokenizer import RegexTokenizer, set_tokenizer  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _offline_tokenizer():
+    """Deterministic tokenizer for every test (no tiktoken download)."""
+    set_tokenizer(RegexTokenizer())
+    yield
+    set_tokenizer(None)
 
 
 @pytest.fixture
-def sample_text() -> str:
-    return (
-        "Machine learning is a subset of artificial intelligence.\n\n"
-        "It enables systems to learn and improve from experience.\n\n"
-        "Deep learning uses neural networks with multiple layers.\n\n"
-        "Natural language processing helps computers understand text.\n\n"
-        "Computer vision allows machines to interpret visual data.\n\n"
-        "Reinforcement learning involves agents learning from rewards.\n\n"
-        "Transfer learning applies knowledge from one task to another.\n\n"
-        "Supervised learning uses labeled training data.\n\n"
-        "Unsupervised learning finds patterns in unlabeled data.\n\n"
-        "Semi-supervised learning combines both approaches."
-    )
+def embedder() -> FakeEmbedder:
+    return FakeEmbedder()
+
+
+def rerank_by_order(_prompt: str) -> str:
+    return json.dumps({"scores": [{"id": i, "score": round(1 - 0.05 * i, 2)} for i in range(1, 11)]})
 
 
 @pytest.fixture
-def sample_document(sample_text: str) -> Document:
-    return Document(
-        id="test-doc-001",
-        filename="test.pdf",
-        doc_type=DocumentType.PDF,
-        content=sample_text,
-        pages=[
-            {"page_num": 1, "text": sample_text, "source": "test.pdf"},
-        ],
-        total_tokens=150,
-    )
+def llm() -> FakeLLM:
+    return FakeLLM({
+        "answer": "Machine learning learns patterns from data [1].",
+        "rerank": rerank_by_order,
+        "hyde": "Machine learning is a method where systems learn patterns from data.",
+        "multi_query": json.dumps(["define machine learning", "what does ML mean"]),
+        "rewrite": "what is machine learning",
+        "memory_summary": "User asked about machine learning; assistant explained it.",
+    })
+
+
+def make_pdf(path: Path, pages: list[str]) -> str:
+    doc = fitz.open()
+    for text in pages:
+        page = doc.new_page()
+        page.insert_textbox(fitz.Rect(50, 50, 550, 780), text, fontsize=11)
+    doc.save(path)
+    return str(path)
 
 
 @pytest.fixture
-def sample_chunks(sample_document: Document) -> list[Chunk]:
+def sample_pdf(tmp_path: Path) -> str:
+    return make_pdf(tmp_path / "ml_notes.pdf", [
+        "Machine learning is a subset of artificial intelligence. It learns patterns from data. " * 8,
+        "Photosynthesis converts sunlight into chemical energy inside plant chloroplasts. " * 8,
+    ])
+
+
+@pytest.fixture
+def sample_document() -> Document:
+    text = " ".join(f"Sentence number {i} talks about topic alpha." for i in range(60))
+    return Document(id="doc-1", filename="test.pdf",
+                    pages=[{"page_num": 1, "text": text}, {"page_num": 2, "text": text}])
+
+
+def make_chunks(n: int = 6, doc: str = "d1", source: str = "a.pdf") -> list[Chunk]:
+    topics = ["cats purr softly", "dogs bark loudly", "stars shine bright", "rain falls often",
+              "bread bakes slowly", "trains run late"]
     return [
-        Chunk(
-            document_id=sample_document.id,
-            text=sample_document.content[:200],
-            tokens=50,
-            page_num=1,
-            source="test.pdf",
-            chunk_index=0,
-        ),
-        Chunk(
-            document_id=sample_document.id,
-            text=sample_document.content[200:400],
-            tokens=50,
-            page_num=1,
-            source="test.pdf",
-            chunk_index=1,
-        ),
-        Chunk(
-            document_id=sample_document.id,
-            text=sample_document.content[400:600],
-            tokens=50,
-            page_num=1,
-            source="test.pdf",
-            chunk_index=2,
-        ),
+        Chunk(id=f"{doc}:{i}", document_id=doc, text=f"{topics[i % len(topics)]} item {i}",
+              source=source, page_num=i + 1, chunk_index=i, tokens=5)
+        for i in range(n)
     ]
 
 
 @pytest.fixture
-def sample_pdf_path(tmp_path: Path) -> str:
-    """Create a minimal valid PDF for testing."""
-    pdf_content = (
-        b"%PDF-1.4\n"
-        b"1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n"
-        b"2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n"
-        b"3 0 obj<</Type/Page/MediaBox[0 0 612 792]/Parent 2 0 R"
-        b"/Resources<<>>>>endobj\n"
-        b"xref\n"
-        b"0 4\n"
-        b"0000000000 65535 f \n"
-        b"0000000009 00000 n \n"
-        b"0000000058 00000 n \n"
-        b"0000000115 00000 n \n"
-        b"trailer<</Size 4/Root 1 0 R>>\n"
-        b"startxref\n"
-        b"190\n"
-        b"%%EOF"
-    )
-    path = tmp_path / "test.pdf"
-    path.write_bytes(pdf_content)
-    return str(path)
+def app_config() -> AppConfig:
+    cfg = AppConfig.from_settings()
+    cfg.cache.persist = False
+    return cfg
+
+
+@pytest.fixture
+def make_pipeline(tmp_path, embedder, llm, app_config):
+    from src.rag_pipeline import RAGPipeline
+
+    def _make(backend: str = "faiss", **overrides) -> RAGPipeline:
+        cfg = app_config.model_copy(deep=True)
+        cfg.vector_store.backend = backend
+        for k, v in overrides.items():
+            section, field = k.split("__")
+            setattr(getattr(cfg, section), field, v)
+        return RAGPipeline(llm=llm, embedder=embedder, data_dir=tmp_path / f"data-{backend}", config=cfg)
+
+    return _make

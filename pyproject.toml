@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "rag-pdf-system"
-version = "2.0.0"
-description = "Industry-grade RAG pipeline for PDFs with Gemini, ChromaDB, and advanced token optimisation"
+version = "3.0.0"
+description = "Advanced RAG + agentic platform for PDFs: structure-aware chunking, FAISS/Chroma, hybrid retrieval, tools, memory, evaluation"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -19,21 +19,26 @@ classifiers = [
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
 ]
 
 dependencies = [
     "google-generativeai>=0.8.0",
-    "chromadb>=0.5.0",
-    "PyMuPDF>=1.23.0",
+    "chromadb>=1.0.0",
+    "faiss-cpu>=1.8.0",
+    "PyMuPDF>=1.24.0",
     "Pillow>=10.0.0",
-    "tiktoken>=0.5.0",
+    "tiktoken>=0.7.0",
     "python-dotenv>=1.0.0",
-    "numpy>=1.24.0",
-    "pydantic>=2.0.0",
-    "pydantic-settings>=2.0.0",
-    "fastapi>=0.109.0",
+    "numpy>=1.26.0",
+    "pandas>=2.0.0",
+    "pydantic>=2.5.0",
+    "pydantic-settings>=2.1.0",
+    "fastapi>=0.110.0",
     "uvicorn[standard]>=0.27.0",
-    "python-multipart>=0.0.6",
+    "python-multipart>=0.0.9",
+    "httpx>=0.27.0",
+    "streamlit>=1.50.0",
 ]
 
 [project.optional-dependencies]
@@ -44,13 +49,6 @@ dev = [
     "pytest-timeout>=2.0",
     "ruff>=0.1.0",
     "mypy>=1.0",
-    "httpx>=0.26.0",
-]
-ui = [
-    "streamlit>=1.28.0",
-]
-eval = [
-    "ragas>=0.1.0",
 ]
 
 [tool.setuptools.packages.find]
@@ -61,21 +59,27 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 asyncio_mode = "auto"
 markers = [
-    "integration: marks tests as integration tests (deselect with '-m \"not integration\"')",
+    "integration: needs live GEMINI_API_KEY / SERPER_API_KEY; skipped when they are not set",
 ]
+filterwarnings = ["ignore::FutureWarning", "ignore::DeprecationWarning"]
 
 [tool.ruff]
-line-length = 100
+line-length = 120
 target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "N", "W", "UP"]
+ignore = ["E501"]  # long lines are mostly UI help text
 
 [tool.mypy]
-python_version = "3.10"
+plugins = ["pydantic.mypy"]
+python_version = "3.12"
 ignore_missing_imports = true
 strict = false
 
 [tool.coverage.run]
 source = ["src"]
 omit = ["*/tests/*", "*/__init__.py"]
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]  # intentional re-exports
